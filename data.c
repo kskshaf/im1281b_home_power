@@ -6,6 +6,7 @@ IM1281B_PARAM IM1281B_OUT = {
     0,
     0,
     0,
+    0,
     0
 };  //数据输出结构体实例
 
@@ -77,6 +78,7 @@ void get_module_data(uint8_t *frame)
     IM1281B_OUT.U  = output[0]*0.0001f;
     IM1281B_OUT.I  = output[1]*0.0001f;
     IM1281B_OUT.P  = output[2]*0.0001f;
+    IM1281B_OUT.E  = output[3]*0.0001f;
     IM1281B_OUT.PF = output[4]*0.001f;
     IM1281B_OUT.T  = output[6]*0.01f;
     IM1281B_OUT.F  = output[7]*0.01f;
@@ -84,10 +86,11 @@ void get_module_data(uint8_t *frame)
     // 将监测的数据覆盖写入文件
     FILE *fp = fopen(DATA_FILE, "w");
     if (fp != NULL) {
-        fprintf(fp, "U=%.1f\nI=%.2f\nP=%.1f\nPF=%.3f\nT=%.1f\nF=%.1f\n",
+        fprintf(fp, "U=%.1f\nI=%.2f\nP=%.1f\nE=%.3f\nPF=%.3f\nT=%.1f\nF=%.1f\n",
                 IM1281B_OUT.U,
                 IM1281B_OUT.I,
                 IM1281B_OUT.P,
+                IM1281B_OUT.E,
                 IM1281B_OUT.PF,
                 IM1281B_OUT.T,
                 IM1281B_OUT.F);

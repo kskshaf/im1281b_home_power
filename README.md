@@ -6,6 +6,7 @@
 U=232.8
 I=0.23
 P=42.0
+E=1.234
 PF=0.801
 T=35.5
 F=50.0
@@ -25,4 +26,7 @@ F=50.0
 mkdir build
 ./build.sh
 ./build/im1281b_home /dev/ttyS0
+
+# 清零模块累计电能后退出
+./build/im1281b_home /dev/ttyS0 --clear-energy
 ```

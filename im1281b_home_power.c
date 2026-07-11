@@ -5,12 +5,62 @@
 // 发送查询数据
 uint8_t data_send[8] = {0x01, 0x03, 0x00, 0x48, 0x00, 0x08, 0xC4, 0x1A};
 
+// 电能数据清零
+uint8_t ec_data_send[13] = {0x01, 0x10, 0x00, 0x4B, 0x00, 0x02, 0x04, 0x00, 0x00, 0x00, 0x00, 0xB6, 0x2C};
+uint8_t ec_data_response[8] = {0x01, 0x10, 0x00, 0x4B, 0x00, 0x02, 0x31, 0xDE};
+
+#define DATA_RESPONSE_SIZE          37
+#define CLEAR_ENERGY_RESPONSE_SIZE  8
+#define CLEAR_ENERGY_TIMEOUT        3000
+
+static int should_clear_energy(const char *arg)
+{
+    return strcmp(arg, "--clear-energy") == 0 ||
+           strcmp(arg, "clear-energy") == 0 ||
+           strcmp(arg, "clear") == 0 ||
+           strcmp(arg, "1") == 0 ||
+           strcmp(arg, "true") == 0;
+}
+
+static int clear_energy_data(struct sp_port *port)
+{
+    uint8_t response[CLEAR_ENERGY_RESPONSE_SIZE] = {0};
+    int command_size = sizeof(ec_data_send);
+    int result;
+
+    log_info("开始清零电能数据");
+    check(sp_flush(port, SP_BUF_BOTH));
+
+    result = check(sp_blocking_write(port, ec_data_send, command_size, Timeout));
+    if (result != command_size) {
+        log_error("电能清零命令发送超时, %d/%d 字节已发送", result, command_size);
+        return -1;
+    }
+
+    result = check(sp_blocking_read(port, response, CLEAR_ENERGY_RESPONSE_SIZE, CLEAR_ENERGY_TIMEOUT));
+    if (result != CLEAR_ENERGY_RESPONSE_SIZE) {
+        log_error("电能清零响应接收超时, %d/%d 字节已接收", result, CLEAR_ENERGY_RESPONSE_SIZE);
+        return -1;
+    }
+
+    if (memcmp(response, ec_data_response, CLEAR_ENERGY_RESPONSE_SIZE) != 0) {
+        log_error("电能清零响应内容异常");
+        return -1;
+    }
+
+    log_info("电能数据清零成功");
+    usleep(200*1000);
+    return 0;
+}
+
+
 /* 电压异常线程 */
 pthread_t    abnormal_voltage_thread;
 volatile int abnormal_voltage_thread_running = 0;
 volatile int abnormal_voltage_keeping = 0;
 
 void* abnormal_voltage_handler(void* arg) {
+    (void)arg;
     pthread_detach(abnormal_voltage_thread);   // 线程分离
     log_info("启动电压异常线程");
     static int sys_res;
@@ -87,6 +137,7 @@ volatile int power_overload_thread_running = 0;
 volatile int power_overload_keeping = 0;
 
 void* power_overload_handler(void* arg) {
+    (void)arg;
     pthread_detach(power_overload_thread);   // 线程分离
     log_info("启动超负荷线程");
     static int sys_res;
@@ -123,6 +174,7 @@ volatile int overheat_thread_running = 0;
 volatile int overheat_keeping = 0;
 
 void* overheat_handler(void* arg) {
+    (void)arg;
     pthread_detach(overheat_thread);   // 线程分离
     log_info("启动温度异常线程");
     static int sys_res;
@@ -190,10 +242,19 @@ int main(int argc, char **argv)
     signal(SIGTERM, signal_handler);
 
     if (argc < 2 || argc > 3) {
-        printf("Usage: %s <port 1>\n", argv[0]);
+        printf("Usage: %s <port> [--clear-energy]\n", argv[0]);
         return -1;
     }
     char *port_name = argv[1];
+    int clear_energy = 0;
+    if (argc == 3) {
+        if (!should_clear_energy(argv[2])) {
+            printf("Usage: %s <port> [--clear-energy]\n", argv[0]);
+            printf("clear energy option: --clear-energy | clear-energy | clear | 1 | true\n");
+            return -1;
+        }
+        clear_energy = 1;
+    }
 
     /* The ports we will use. */
     struct sp_port *port;
@@ -216,14 +277,37 @@ int main(int argc, char **argv)
     check(sp_set_dsr(port, SP_DSR_IGNORE));
     check(sp_set_flowcontrol(port, SP_FLOWCONTROL_NONE));
 
+    if (clear_energy) {
+        int clear_result = clear_energy_data(port);
+        check(sp_close(port));
+        sp_free_port(port);
+
+        if (clear_result != 0) {
+            error_to_data_file();
+            log_error("电能数据清零失败, 退出进程");
+            fclose(fp_log);
+            return -1;
+        }
+
+        log_info("电能数据清零完成, 退出进程");
+        fclose(fp_log);
+        return 0;
+    }
+
     // 清屏并将光标移动到开头
     //printf("\033[2J\033[H");
 
     int size = sizeof(data_send);
     int result;
     int thread_res;
-    int receive_size = 37;
+    int receive_size = DATA_RESPONSE_SIZE;
     uint8_t  *buf = malloc(receive_size + 1);
+    if (buf == NULL) {
+        log_error("申请接收缓存失败");
+        check(sp_close(port));
+        sp_free_port(port);
+        return -1;
+    }
 
     int read_retry = 0;
     int count_0 = 0, count_1 = 0, count_2 = 0, count_3 = 0;

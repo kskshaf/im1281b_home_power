@@ -7,6 +7,7 @@ typedef volatile struct {
     float U;  // 电压
     float I;  // 电流
     float P;  // 功率
+    float E;  // 电能
     float PF; // 功率因数
     float T;  // 温度
     float F;  // 频率
