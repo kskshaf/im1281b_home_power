@@ -21,13 +21,15 @@ else
 fi
 
 post_mail='your@mail.com'
+post_mail2='your_extra@mail.com'
 
 date_time() {
     date "+%Y/%m/%d %H:%M:%S"
 }
 
+# 1. 标题；2. 内容；3. 另一邮箱
 send_mail() {
-    (echo -e "$2\n时间：`date_time`" | mail -s "$1" -r $post_mail $post_mail "$3")&
+    printf "Subject: ${1}\n\n${2:-}\n时间：$(date_time)" | msmtp "$post_mail" "${3:-}"
 }
 
 get_bat_sensor_data() {
@@ -44,32 +46,32 @@ case $1 in
 
   # 电压监测
   1)
-    send_mail "停电通知" "已断电\n\n电压=$U\n电流=$I\n功率=$P\n温度=$T\n" "your_extra@mail.com"
+    send_mail "停电通知" "已断电\n\n电压=$U\n电流=$I\n功率=$P\n温度=$T\n" "$post_mail2"
     ;;
 
   2)
-    send_mail "电压过低" "电压过低\n\n电压=$U\n电流=$I\n功率=$P\n温度=$T\n" "your_extra@mail.com"
+    send_mail "电压过低" "电压过低\n\n电压=$U\n电流=$I\n功率=$P\n温度=$T\n" "$post_mail2"
     ;;
 
   3)
-    send_mail "电压过高" "电压过高\n\n电压=$U\n电流=$I\n功率=$P\n温度=$T\n" "your_extra@mail.com"
+    send_mail "电压过高" "电压过高\n\n电压=$U\n电流=$I\n功率=$P\n温度=$T\n" "$post_mail2"
     ;;
 
   0)
-    send_mail "电压恢复正常" "电压恢复正常\n\n电压=$U\n电流=$I\n功率=$P\n温度=$T\n" "your_extra@mail.com"
+    send_mail "电压恢复正常" "电压恢复正常\n\n电压=$U\n电流=$I\n功率=$P\n温度=$T\n" "$post_mail2"
     ;;
 
   # 温度、功率监测
   4)
-    send_mail "警告: 模块温度过高!!!!!!" "温度=$T\n功率=$P\n电压=$U\n电流=$I\n" "your_extra@mail.com"
+    send_mail "警告: 模块温度过高!!!!!!" "温度=$T\n功率=$P\n电压=$U\n电流=$I\n" "$post_mail2"
     ;;
 
   5)
-    send_mail "警告: 插座负荷过高!!!!!!" "温度=$T\n功率=$P\n电压=$U\n电流=$I\n" "your_extra@mail.com"
+    send_mail "警告: 插座负荷过高!!!!!!" "温度=$T\n功率=$P\n电压=$U\n电流=$I\n" "$post_mail2"
     ;;
 
   6)
-    send_mail "温度或功率已恢复正常" "电压=$U\n电流=$I\n功率=$P\n温度=$T\n" "your_extra@mail.com"
+    send_mail "温度或功率已恢复正常" "电压=$U\n电流=$I\n功率=$P\n温度=$T\n" "$post_mail2"
     ;;
 
     # 错误: IM1281B
@@ -93,7 +95,7 @@ case $1 in
 
   21)
     get_bat_sensor_data
-    send_mail "警告: 电池电压过高!!!!!!" "充电电路可能已经损坏，请及时断开适配器!!!\n电池电压: $BAT_V伏\n电池温度: $BAT_T度\n" "your_extra@mail.com"
+    send_mail "警告: 电池电压过高!!!!!!" "充电电路可能已经损坏，请及时断开适配器!!!\n电池电压: $BAT_V伏\n电池温度: $BAT_T度\n" "$post_mail2"
     ;;
 
   22)
