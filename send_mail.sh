@@ -3,21 +3,24 @@
 Bat_VT_File="/tmp/aht30_ina226_data"
 Home_Power_File="/run/im1281b/alarm_data"
 
+U=None
+I=None
+P=None
+PF=None
+T=None
+F=None
+
 if [ -f $Home_Power_File ]; then
-    U=$(cat $Home_Power_File|grep U|cut -d'=' -f2)
-    I=$(cat $Home_Power_File|grep I|cut -d'=' -f2)
-    P=$(cat $Home_Power_File|grep 'P='|cut -d'=' -f2)
-    PF=$(cat $Home_Power_File|grep PF|cut -d'=' -f2)
-    T=$(cat $Home_Power_File|grep T|cut -d'=' -f2)
-    F=$(cat $Home_Power_File|grep F|cut -d'=' -f2)
-else
-    Nn="None"
-    U=$Nn
-    I=$Nn
-    P=$Nn
-    PF=$Nn
-    T=$Nn
-    F=$Nn
+    while IFS='=' read -r key value; do
+        case "$key" in
+            U)  U=$value ;;
+            I)  I=$value ;;
+            P)  P=$value ;;
+            PF) PF=$value ;;
+            T)  T=$value ;;
+            F)  F=$value ;;
+        esac
+    done < "$Home_Power_File"
 fi
 
 post_mail='your@mail.com'
@@ -33,12 +36,16 @@ send_mail() {
 }
 
 get_bat_sensor_data() {
-    if [ -f $Bat_VT_File ]; then
-        BAT_T=$(cat $Bat_VT_File|grep T|cut -d'=' -f2)
-        BAT_V=$(cat $Bat_VT_File|grep V|cut -d'=' -f2)
-    else
-        BAT_T="None"
-        BAT_V="None"
+    BAT_T=None
+    BAT_V=None
+
+    if [ -f "$Bat_VT_File" ]; then
+        while IFS='=' read -r key value; do
+            case "$key" in
+                T) BAT_T=$value ;;
+                V) BAT_V=$value ;;
+            esac
+        done < "$Bat_VT_File"
     fi
 }
 
