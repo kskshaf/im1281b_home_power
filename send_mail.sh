@@ -1,7 +1,7 @@
 #!/usr/bin/bash
 
 Bat_VT_File="/tmp/aht30_ina226_data"
-Home_Power_File="/tmp/im1281b_data"
+Home_Power_File="/run/im1281b/alarm_data"
 
 if [ -f $Home_Power_File ]; then
     U=$(cat $Home_Power_File|grep U|cut -d'=' -f2)
