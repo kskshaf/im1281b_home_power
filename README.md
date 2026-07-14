@@ -109,3 +109,99 @@ worker 调用 `/usr/local/libexec/im1281b/send_mail.sh`，参数只有事件编�
 `send_mail.sh` 从 `/etc/im1281b/send_mail.env` 读取邮箱和工具配置，示例见 `send_mail.env.example`。脚本一次性读取快照，路径均正确引用；快照缺失会返回错误。事件 7 表示温度恢复，事件 8 表示功率恢复，旧事件 6 仅作兼容保留。脚本使用 GNU `timeout` 限制单次 `msmtp` 调用，默认 8 秒、强制终止等待 2 秒，不进行重试。
 
 本阶段只运行 `bash -n` 和 ShellCheck，不发送或测试真实邮件。
+
+### systemd 部署
+
+默认 unit 为 `packaging/systemd/im1281b-home.service`，以 root 运行并将日志写入 journald。systemd 使用 `RuntimeDirectory=im1281b` 创建 `/run/im1281b/`；停止服务后该目录及其中的 `data`、`alarm_data` 会被删除。程序本身不会创建目录，也不会回退到 `/tmp`。不需要为 `/run/im1281b` 配置 tmpfiles.d。
+
+先构建并安装：
+
+```bash
+make
+sudo install -Dm0755 build/im1281b_home /usr/local/bin/im1281b_home
+sudo install -Dm0755 send_mail.sh /usr/local/libexec/im1281b/send_mail.sh
+sudo install -Dm0644 packaging/systemd/im1281b-home.service \
+  /etc/systemd/system/im1281b-home.service
+sudo install -d -m0750 /etc/im1281b
+sudo install -m0640 send_mail.env.example /etc/im1281b/send_mail.env
+sudoedit /etc/im1281b/send_mail.env
+```
+
+unit 默认使用 `/dev/ttyS0`。设备名因发行版和开发板而异；如果实际设备不同，必须同时修改 `ExecStart` 和 `DeviceAllow`：
+
+```bash
+sudo systemctl edit --full im1281b-home.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now im1281b-home.service
+```
+
+常用管理命令：
+
+```bash
+systemctl status im1281b-home.service
+journalctl -u im1281b-home.service -f
+sudo systemctl stop im1281b-home.service
+sudo systemctl start im1281b-home.service
+```
+
+正常启动后可检查运行目录；默认应为 `root:root`、模式 `0755`：
+
+```bash
+stat -c '%U:%G %a %n' /run/im1281b
+```
+
+清零累计电能会永久修改真实模块寄存器，必须先停止服务并人工确认串口设备无误：
+```bash
+sudo systemctl stop im1281b-home.service
+sudo /usr/local/bin/im1281b_home --clear-energy \
+  --no-log --no-web --no-notify /dev/ttyS0
+```
+
+### 可选：普通用户运行
+普通用户模式不是默认安装要求。先检查实际设备的所有者、属组和权限，不要假设所有系统都使用 `dialout` 或 `/dev/ttyS0`：
+
+```bash
+stat -c '%n owner=%U group=%G mode=%a' /dev/ttyS7
+ls -l /dev/ttyS7
+```
+
+如果设备属组确实为 `dialout`，可将运行用户加入该组；修改后必须重新登录，再用 `id` 验证：
+```bash
+sudo usermod -aG dialout myuser
+# 完全退出登录并重新登录
+id myuser
+```
+
+然后创建 override。以下示例同时把设备改为 `/dev/ttyS7`；`RuntimeDirectory` 会自动归运行用户所有，模式收紧为 `0750`：
+
+```ini
+# sudo systemctl edit im1281b-home.service
+[Service]
+User=myuser
+Group=myuser
+SupplementaryGroups=dialout
+RuntimeDirectory=im1281b
+RuntimeDirectoryMode=0750
+
+ExecStart=
+ExecStart=/usr/local/bin/im1281b_home --no-log --no-web /dev/ttyS7
+
+DeviceAllow=
+DeviceAllow=/dev/ttyS7 rw
+```
+
+普通用户还需要执行 `/usr/local/libexec/im1281b/send_mail.sh`，并读取 `/etc/im1281b/send_mail.env` 及其 `msmtp` 配置。如果不需要邮件，可在 override 的 `ExecStart` 中增加 `--no-notify`，避免授予这些额外权限。不要给运行用户无关目录的写权限。
+
+如果设备节点权限由 udev 管理，可按准确设备名设置最小规则。例如确认目标确实是 `ttyS7` 后：
+
+```udev
+# /etc/udev/rules.d/99-im1281b-ttyS7.rules
+SUBSYSTEM=="tty", KERNEL=="ttyS7", GROUP="dialout", MODE="0660"
+```
+
+```bash
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=tty --sysname-match=ttyS7
+```
+
+规则中的设备名和属组必须按本机实际情况调整。不要长期使用 `chmod 666 /dev/tty*`。
