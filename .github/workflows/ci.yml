@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential pkg-config libserialport-dev python3 shellcheck
+
+      - name: Dynamic build and tests
+        run: |
+          make
+          make debug
+          make test
+
+      - name: ASan and UBSan
+        run: make sanitize
+
+      - name: Shell checks
+        run: |
+          bash -n send_mail.sh
+          shellcheck send_mail.sh
+
+      - name: Verify service unit
+        run: |
+          sudo install -Dm0755 build/im1281b_home /usr/local/bin/im1281b_home
+          systemd-analyze verify packaging/systemd/im1281b-home.service

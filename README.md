@@ -1,7 +1,8 @@
 # im1281b_home_power
-使用 IM1281B 模块和 Linux 系统(开发板)来监测家里的电源状态。
+使用 IM1281B 模块和 Linux 系统(开发板)来监测市电状态。
 <br>
-实时数据默认写入 `/run/im1281b/data`，告警快照路径为`/run/im1281b/alarm_data`。程序要求 `/run/im1281b/` 已存在且可写，不会自行创建该目录或回退到 `/tmp`。当前数据格式：
+实时数据默认写入 `/run/im1281b/data`，告警快照路径为`/run/im1281b/alarm_data`，要求 `/run/im1281b/` 已存在且可写
+当前数据格式：
 ```bash
 U=232.8
 I=0.23
@@ -29,12 +30,12 @@ F=50.0
 
 ### 构建依赖
 
-需要 C 编译器、GNU Make、pkg-config 和 libserialport 开发包。构建系统通过`pkg-config --cflags --libs libserialport` 查找依赖，不要求安装到 `/usr/local`。
+需要 C 编译器、GNU Make、pkg-config 和 libserialport 开发包；运行完整测试还需要 Python 3，ShellCheck 用于检查邮件适配器。构建系统通过`pkg-config --cflags --libs libserialport` 查找依赖，不要求安装到 `/usr/local`。
 
 以 Debian/Ubuntu 为例：
 
 ```bash
-sudo apt install build-essential pkg-config libserialport-dev
+sudo apt install build-essential pkg-config libserialport-dev python3 shellcheck
 ```
 
 ### 构建和测试
@@ -49,6 +50,12 @@ make debug
 # 运行不访问真实串口的 CLI/配置测试及后续协议/状态机测试
 make test
 
+# 对协议解析器运行确定性的短时随机输入测试
+make fuzz
+
+# 以 AddressSanitizer/UndefinedBehaviorSanitizer 运行测试和 fuzz
+make sanitize
+
 # 删除 build/ 中的生成物
 make clean
 ```
@@ -62,6 +69,8 @@ make clean
 ```
 
 `make test` 会运行 CLI、配置、协议、状态机、文件输出和信号处理测试；这些测试不访问真实串口，也不启动 `send_mail.sh` 或 `msmtp`。
+
+GitHub Actions 配置位于 `.github/workflows/ci.yml`，执行动态构建、上述无硬件测试、ASan/UBSan、协议 fuzz、ShellCheck 和 systemd unit 校验。CI 不访问真实串口、不执行 `--clear-energy`，也不启动邮件或其他外部推送。
 
 静态构建必须显式请求，并要求系统已经安装 `libserialport.a` 及其静态依赖：
 
@@ -210,3 +219,34 @@ sudo udevadm trigger --subsystem-match=tty --sysname-match=ttyS7
 ```
 
 规则中的设备名和属组必须按本机实际情况调整。不要长期使用 `chmod 666 /dev/tty*`。
+
+### 架构
+
+模块职责和数据流见 [docs/architecture.md](docs/architecture.md)。核心路径保持为：串口读取 → 协议解析 → 状态机 → 原子数据输出/有界通知队列 → 单通知 worker。
+
+### 故障排查
+
+- 启动时报 `data output directory ... is unavailable`：确认服务通过 `RuntimeDirectory=im1281b` 启动；直接运行程序前必须由部署工具准备 `/run/im1281b/`，程序不会自行创建或回退到 `/tmp`。
+- 持续出现 `category=serial open`：核对设备名、设备节点权限、systemd `DeviceAllow=` 和运行用户所属设备组。
+- 出现 `category=read/write timeout` 或 `category=protocol`：检查模块供电、TX/RX 接线、波特率和共地；日志中的 `retry`、`next_retry_ms` 与系统错误文本可用于判断恢复进度。
+- `data` 为 `ERROR`：当前没有有效通信样本；恢复并连续取得确认样本后会重新发布测量值。正常停止后应为 `NONE`。
+- 通知失败：检查 `/etc/im1281b/send_mail.env`、快照读取权限以及 `msmtp`/`timeout` 是否可执行。脚本正确引用包含空格的路径；快照缺失会返回错误，快照内容为 `ERROR` 时字段保持 `None`。`msmtp` 失败或超时会返回非零并记录错误，不会无限重试。
+
+### 人工硬件验收
+
+以下步骤必须人工执行，不属于 CI。除最后单独列出的清零步骤外，建议始终使用 `--no-notify`，避免发送真实邮件。
+
+1. 用 `stat` 或 `ls -l` 确认实际串口及其权限，停止 systemd 服务，确认测试二进制、设备名和 `/run/im1281b/` 均正确。
+2. 使用 `--no-log --no-web --no-notify` 启动监测，检查 `data` 的七个字段与模块实际电压、频率等读数相符。
+3. 断开模块通信或供电，等待连续失败被确认；应只出现一次通信故障事件，日志显示有上限指数退避。恢复连接后，进程无需重启即可恢复数据，并只出现一次通信恢复事件。
+4. 在禁用通知的前提下，临时使用安全的测试阈值触发电压、功率或温度事件，检查连续样本确认、恢复迟滞及 `alarm_data` 快照。测试后恢复默认阈值。
+5. 发送 SIGTERM 或 SIGINT，确认进程正常退出且 `data` 为 `NONE`；可按需使用 Valgrind 检查完整运行和退出路径。
+
+电能清零是独立且不可逆的人工测试，绝不能加入 CI。执行者必须先停止监测服务，核对真实串口，记录当前累计电能，并明确确认允许永久清零后，才可执行：
+
+```bash
+sudo /usr/local/bin/im1281b_home --clear-energy \
+  --no-log --no-web --no-notify /dev/ttyS0
+```
+
+命令中的设备名必须替换为已人工确认的实际模块串口。

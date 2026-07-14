@@ -14,11 +14,16 @@ DEBUG_BINARY := $(BUILD_DIR)/$(PROGRAM)-debug
 STATIC_BINARY := $(BUILD_DIR)/$(PROGRAM)-static
 RECOVERY_TEST_BINARY := $(BUILD_DIR)/tests/im1281b_home-recovery
 RECOVERY_TEST_DIR := /tmp/im1281b-recovery-test
+FUZZ_PROTOCOL_BINARY := $(BUILD_DIR)/tests/fuzz_protocol
+FUZZ_CASES ?= 100000
 
 WARNINGS := -Wall -Wextra -Wpedantic
 COMMON_CFLAGS := -std=gnu11 $(WARNINGS) -pthread
 RELEASE_CFLAGS := -O3 -DNDEBUG
 DEBUG_CFLAGS := -O0 -g3
+SANITIZER_FLAGS := -O1 -g3 -fsanitize=address,undefined -fno-omit-frame-pointer
+SANITIZER_LIBS := -lm -pthread -fsanitize=address,undefined
+SANITIZER_OPTIONS ?= detect_leaks=1
 
 SERIALPORT_CFLAGS := $(shell $(PKG_CONFIG) --cflags libserialport 2>/dev/null)
 SERIALPORT_LIBS := $(shell $(PKG_CONFIG) --libs libserialport 2>/dev/null)
@@ -33,7 +38,7 @@ TEST_BINARIES := $(patsubst tests/%.c,$(BUILD_DIR)/tests/%,$(TEST_SOURCES))
 
 .DEFAULT_GOAL := build
 
-.PHONY: all build release debug static test clean check-deps check-static
+.PHONY: all build release debug static test fuzz sanitize clean check-deps check-static
 
 all: build
 
@@ -116,6 +121,10 @@ $(RECOVERY_TEST_BINARY): $(SOURCES) tests/fake_serialport.c | check-deps
 		-DIM1281B_ALARM_DATA_PATH=\"$(RECOVERY_TEST_DIR)/alarm_data\" \
 		$^ -o $@ $(COMMON_LIBS)
 
+$(FUZZ_PROTOCOL_BINARY): tests/fuzz_protocol.c protocol.c
+	@mkdir -p $(@D)
+	$(CC) -I. -std=gnu11 $(WARNINGS) $(DEBUG_CFLAGS) $^ -o $@ -lm
+
 test: $(TEST_BINARIES) $(RELEASE_BINARY) $(RECOVERY_TEST_BINARY)
 ifeq ($(strip $(TEST_BINARIES)),)
 	@echo "No protocol/state-machine tests are present yet; test entry point is ready."
@@ -127,6 +136,16 @@ else
 endif
 	@sh tests/test_cli.sh "$(RELEASE_BINARY)"
 	@python3 tests/test_recovery.py "$(RECOVERY_TEST_BINARY)" "$(RECOVERY_TEST_DIR)"
+
+fuzz: $(FUZZ_PROTOCOL_BINARY)
+	@"$(FUZZ_PROTOCOL_BINARY)" "$(FUZZ_CASES)"
+
+sanitize:
+	@$(MAKE) --no-print-directory clean
+	@ASAN_OPTIONS='$(SANITIZER_OPTIONS)' $(MAKE) --no-print-directory test \
+		DEBUG_CFLAGS='$(SANITIZER_FLAGS)' COMMON_LIBS='$(SANITIZER_LIBS)'
+	@ASAN_OPTIONS='$(SANITIZER_OPTIONS)' $(MAKE) --no-print-directory fuzz \
+		DEBUG_CFLAGS='$(SANITIZER_FLAGS)'
 
 clean:
 	rm -rf "$(BUILD_DIR)"
