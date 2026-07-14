@@ -4,7 +4,7 @@ PKG_CONFIG ?= pkg-config
 PROGRAM := im1281b_home
 BUILD_DIR := build
 
-SOURCES := im1281b_home_power.c config.c protocol.c monitor.c file_output.c data.c exit.c log.c
+SOURCES := im1281b_home_power.c config.c protocol.c monitor.c notifier.c file_output.c data.c exit.c log.c
 RELEASE_OBJECTS := $(SOURCES:%.c=$(BUILD_DIR)/release/%.o)
 DEBUG_OBJECTS := $(SOURCES:%.c=$(BUILD_DIR)/debug/%.o)
 STATIC_OBJECTS := $(SOURCES:%.c=$(BUILD_DIR)/static/%.o)
@@ -14,7 +14,7 @@ DEBUG_BINARY := $(BUILD_DIR)/$(PROGRAM)-debug
 STATIC_BINARY := $(BUILD_DIR)/$(PROGRAM)-static
 
 WARNINGS := -Wall -Wextra -Wpedantic
-COMMON_CFLAGS := -std=gnu11 $(WARNINGS)
+COMMON_CFLAGS := -std=gnu11 $(WARNINGS) -pthread
 RELEASE_CFLAGS := -O3 -DNDEBUG
 DEBUG_CFLAGS := -O0 -g3
 
@@ -22,11 +22,11 @@ SERIALPORT_CFLAGS := $(shell $(PKG_CONFIG) --cflags libserialport 2>/dev/null)
 SERIALPORT_LIBS := $(shell $(PKG_CONFIG) --libs libserialport 2>/dev/null)
 SERIALPORT_STATIC_LIBS := $(shell $(PKG_CONFIG) --static --libs libserialport 2>/dev/null)
 SERIALPORT_LIBDIR := $(shell $(PKG_CONFIG) --variable=libdir libserialport 2>/dev/null)
-COMMON_LIBS := -lm
+COMMON_LIBS := -lm -pthread
 
 # Configuration tests and future T02/T03 tests are linked independently from
 # the daemon. Pure protocol/state-machine tests never link libserialport.
-TEST_SOURCES := $(wildcard tests/test_config.c tests/test_protocol.c tests/test_monitor.c tests/test_file_output.c tests/test_exit.c)
+TEST_SOURCES := $(wildcard tests/test_config.c tests/test_protocol.c tests/test_monitor.c tests/test_notifier.c tests/test_file_output.c tests/test_exit.c)
 TEST_BINARIES := $(patsubst tests/%.c,$(BUILD_DIR)/tests/%,$(TEST_SOURCES))
 
 .DEFAULT_GOAL := build
@@ -94,6 +94,10 @@ $(BUILD_DIR)/tests/test_monitor: tests/test_monitor.c monitor.c
 $(BUILD_DIR)/tests/test_config: tests/test_config.c config.c
 	@mkdir -p $(@D)
 	$(CC) -I. -std=gnu11 $(WARNINGS) $(DEBUG_CFLAGS) $^ -o $@ -lm
+
+$(BUILD_DIR)/tests/test_notifier: tests/test_notifier.c notifier.c
+	@mkdir -p $(@D)
+	$(CC) -I. -std=gnu11 $(WARNINGS) $(DEBUG_CFLAGS) $^ -o $@ -pthread
 
 $(BUILD_DIR)/tests/test_file_output: tests/test_file_output.c file_output.c monitor.c
 	@mkdir -p $(@D)

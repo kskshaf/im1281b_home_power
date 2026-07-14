@@ -12,5 +12,6 @@
 #include <unistd.h>
 #include <time.h>
 #include <locale.h>
+#include <pthread.h>
 
 #endif

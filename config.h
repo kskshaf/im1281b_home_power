@@ -9,7 +9,7 @@
 #define IM1281B_ALARM_DATA_PATH "/run/im1281b/alarm_data"
 #define IM1281B_LOG_PATH "/var/log/o-sensors/im1281b.log"
 #define IM1281B_WEB_PATH "/usr/share/test-web/index.html"
-#define IM1281B_NOTIFICATION_COMMAND "/root/send_mail.sh"
+#define IM1281B_NOTIFICATION_PROGRAM "/usr/local/libexec/im1281b/send_mail.sh"
 
 typedef struct {
     const char *port_name;

@@ -2,11 +2,24 @@
 #include "data.h"
 #include "exit.h"
 #include "monitor.h"
+#include "notifier.h"
 
 #include <errno.h>
 #include <sys/wait.h>
 
 static AppConfig app_config;
+static pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void log_lock_callback(bool lock, void *context)
+{
+    pthread_mutex_t *mutex = context;
+
+    if (lock) {
+        (void)pthread_mutex_lock(mutex);
+    } else {
+        (void)pthread_mutex_unlock(mutex);
+    }
+}
 
 static int serial_result(int result, const char *operation)
 {
@@ -141,9 +154,9 @@ static int notification_event_code(const MonitorEvent *event)
             return -1;
         }
     case MONITOR_EVENT_TEMPERATURE:
-        return event->entering_alarm ? 4 : 6;
+        return event->entering_alarm ? 4 : 7;
     case MONITOR_EVENT_POWER:
-        return event->entering_alarm ? 5 : 6;
+        return event->entering_alarm ? 5 : 8;
     case MONITOR_EVENT_COMMUNICATION:
         return event->entering_alarm ? 10 : -1;
     default:
@@ -164,16 +177,24 @@ static void log_monitor_event(const MonitorEvent *event)
     }
 }
 
+static void stop_notification_process(pid_t child)
+{
+    (void)kill(-child, SIGKILL);
+    (void)kill(child, SIGKILL);
+    while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {
+    }
+}
+
 static int run_notification_script(int event_code)
 {
-    char argument[16];
+    char event_text[16];
     pid_t child;
     int status;
 
-    if (event_code < 0 || !app_config.notification_enabled) {
+    if (event_code < 0 || !app_config.notification_enabled || !keep_running) {
         return 0;
     }
-    (void)snprintf(argument, sizeof(argument), "%d", event_code);
+    (void)snprintf(event_text, sizeof(event_text), "%d", event_code);
 
     child = fork();
     if (child < 0) {
@@ -181,9 +202,15 @@ static int run_notification_script(int event_code)
         return -1;
     }
     if (child == 0) {
+        char *const arguments[] = {
+            (char *)IM1281B_NOTIFICATION_PROGRAM,
+            event_text,
+            (char *)IM1281B_ALARM_DATA_PATH,
+            NULL,
+        };
+
         (void)setpgid(0, 0);
-        execl(IM1281B_NOTIFICATION_COMMAND, IM1281B_NOTIFICATION_COMMAND,
-              argument, (char *)NULL);
+        execv(IM1281B_NOTIFICATION_PROGRAM, arguments);
         _exit(127);
     }
     (void)setpgid(child, child);
@@ -196,17 +223,16 @@ static int run_notification_script(int event_code)
         }
         if (result < 0 && errno == EINTR) {
             if (!keep_running) {
-                (void)kill(-child, SIGTERM);
-                while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {
-                }
+                stop_notification_process(child);
                 return -1;
             }
             continue;
         }
-        log_error("等待通知脚本失败: %s", strerror(errno));
-        return -1;
+        if (result < 0) {
+            log_error("等待通知脚本失败: %s", strerror(errno));
+            return -1;
+        }
     }
-
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         log_error("通知脚本执行失败: event=%d", event_code);
         return -1;
@@ -214,20 +240,14 @@ static int run_notification_script(int event_code)
     return 0;
 }
 
-static void process_monitor_event(const MonitorEvent *event)
+static int handle_notification_event(const MonitorEvent *event, void *context)
 {
     FileOutputResult file_result;
     int event_code;
 
+    (void)context;
     if (event->type == MONITOR_EVENT_COMMUNICATION && !keep_running) {
-        return;
-    }
-
-    log_monitor_event(event);
-    if (event->type == MONITOR_EVENT_VOLTAGE) {
-        bool web_alarm = event->new_state == MONITOR_VOLTAGE_POWER_OFF ||
-                         event->new_state == MONITOR_VOLTAGE_HIGH;
-        (void)write_pw_status_to_html(app_config.web_path, web_alarm ? 1 : 0);
+        return 0;
     }
 
     if (event->has_measurement) {
@@ -242,7 +262,7 @@ static void process_monitor_event(const MonitorEvent *event)
                   IM1281B_ALARM_DATA_PATH,
                   file_output_status_string(file_result.status),
                   strerror(file_result.system_error));
-        return;
+        return -1;
     }
 
     event_code = notification_event_code(event);
@@ -257,12 +277,30 @@ static void process_monitor_event(const MonitorEvent *event)
                       strerror(file_result.system_error));
         }
     }
+    return 0;
 }
 
-static void process_monitor_events(const MonitorEvents *events)
+static void enqueue_monitor_events(Notifier *notifier,
+                                   const MonitorEvents *events)
 {
     for (size_t index = 0U; index < events->count; index++) {
-        process_monitor_event(&events->items[index]);
+        const MonitorEvent *event = &events->items[index];
+        NotifierResult result;
+
+        log_monitor_event(event);
+        if (event->type == MONITOR_EVENT_VOLTAGE) {
+            bool web_alarm = event->new_state == MONITOR_VOLTAGE_POWER_OFF ||
+                             event->new_state == MONITOR_VOLTAGE_HIGH;
+            (void)write_pw_status_to_html(app_config.web_path,
+                                          web_alarm ? 1 : 0);
+        }
+
+        result = notifier_enqueue(notifier, event);
+        if (result == NOTIFIER_FULL) {
+            log_error("通知队列已满，丢弃状态事件 type=%d", event->type);
+        } else if (result != NOTIFIER_OK) {
+            log_error("状态事件入队失败 type=%d", event->type);
+        }
     }
 }
 
@@ -284,6 +322,8 @@ int main(int argc, char **argv)
     MonitorConfig monitor_config;
     MonitorState monitor_state;
     MonitorEvents monitor_events;
+    Notifier notifier = {0};
+    bool notifier_initialized = false;
     bool port_open = false;
     bool write_final_state = false;
     int exit_code = EXIT_FAILURE;
@@ -311,6 +351,7 @@ int main(int argc, char **argv)
     }
 
     (void)setlocale(LC_ALL, "zh_CN.UTF-8");
+    log_set_lock(log_lock_callback, &log_mutex);
     if (app_config.log_path != NULL) {
         fp_log = fopen(app_config.log_path, "a");
         if (fp_log == NULL) {
@@ -389,6 +430,15 @@ int main(int argc, char **argv)
         .confirmation_samples = (size_t)app_config.confirmation_samples,
     };
     monitor_init(&monitor_state, &monitor_config);
+    if (notifier_init(&notifier, handle_notification_event, NULL) != NOTIFIER_OK) {
+        log_error("初始化通知 worker 失败");
+        goto cleanup;
+    }
+    notifier_initialized = true;
+    if (notifier_start(&notifier) != NOTIFIER_OK) {
+        log_error("启动通知 worker 失败");
+        goto cleanup;
+    }
     while (keep_running)
     {
         exchange_status = im1281b_exchange(
@@ -413,7 +463,7 @@ int main(int argc, char **argv)
                 event->entering_alarm = true;
                 monitor_events.count = 1U;
             }
-            process_monitor_events(&monitor_events);
+            enqueue_monitor_events(&notifier, &monitor_events);
             log_error("读取测量响应失败: %s",
                       im1281b_exchange_status_string(exchange_status));
             error_to_data_file();
@@ -428,7 +478,7 @@ int main(int argc, char **argv)
                 break;
             }
             monitor_process_sample(&monitor_state, NULL, false, &monitor_events);
-            process_monitor_events(&monitor_events);
+            enqueue_monitor_events(&notifier, &monitor_events);
             if (protocol_status == IM1281B_PROTOCOL_EXCEPTION) {
                 log_warn("收到 Modbus 异常响应: 0x%02x", exception_code);
             } else {
@@ -440,7 +490,7 @@ int main(int argc, char **argv)
             publish_module_data(&measurement);
             monitor_process_sample(&monitor_state, &measurement, true,
                                    &monitor_events);
-            process_monitor_events(&monitor_events);
+            enqueue_monitor_events(&notifier, &monitor_events);
         }
         usleep(500*1000);
     }
@@ -449,6 +499,13 @@ int main(int argc, char **argv)
     exit_code = EXIT_SUCCESS;
 
 cleanup:
+    if (notifier_initialized) {
+        if (notifier_stop(&notifier) != NOTIFIER_OK) {
+            log_error("停止通知 worker 失败");
+            exit_code = EXIT_FAILURE;
+        }
+        notifier_destroy(&notifier);
+    }
     keep_running = 0;
     if (port_open) {
         if (serial_result(sp_close(port), "关闭串口") < 0) {
