@@ -18,6 +18,8 @@ F=50.0
 - 通信或协议数据错误时为 `ERROR\n`。
 - 正常停止监测时为 `NONE\n`。
 
+串口打开、读写或超时故障不会立即结束监测进程。程序关闭失效端口后重新解析设备路径并重开，默认从 500ms 开始指数退避，最长等待 30s；首次有效采样后退避恢复到初始值。连续通信失败和连续恢复样本仍使用 `--confirmation-samples` 确认，因此同一故障期间只产生一次通信故障事件，恢复后只产生一次恢复事件。协议错误不关闭端口，并按第 1、2、4、8……次连续错误限流记录。
+
 `alarm_data` 使用与 `data` 完全相同的测量序列化格式。状态机确认状态转换后，将测量副本交给单个通知 worker；worker 串行写入快照并调用通知脚本。恢复时先覆盖恢复样本，通知脚本返回后再原子替换为空文件。通信故障没有新测量时，告警快照为 `ERROR\n`。
 
 ### 参考/使用的项目:
@@ -94,19 +96,22 @@ make static
 ./build/im1281b_home \
   --baud-rate 4800 \
   --timeout-ms 1000 \
+  --reconnect-initial-ms 500 \
+  --reconnect-max-ms 30000 \
   --no-web \
   /dev/ttyS0
 ```
 
 电压阈值必须满足 `power-off < low < high`，所有数值选项均会检查格式和范围。`--clear-energy` 是唯一接受的清零选项；旧的 `clear`、`1`、`true` 等别名不再接受。
 状态转换默认需要两个连续的相同候选样本。可通过`--confirmation-samples`、`--voltage-hysteresis`、`--power-hysteresis`和 `--temp-hysteresis` 调整确认次数与恢复迟滞。电压边界固定为：`120V=POWER_OFF`、`190V=NORMAL`、`260V=HIGH`。
+重连初始等待可通过 `--reconnect-initial-ms` 调整（100ms–600000ms），最大等待通过 `--reconnect-max-ms` 调整（1000ms–600000ms），且初始值不得大于最大值。日志使用 `category=config`、`serial open`、`read/write timeout`、`serial I/O`、`protocol`、`output` 和 `notification` 区分故障，并为通信故障记录端口、重试次数、下一次等待和系统错误文本；日志不会包含邮件配置内容。
 告警事件进入容量为 8 的队列，由单个可 join 的 worker 按“写入 `alarm_data`、执行通知脚本、恢复后清空快照”的顺序串行处理。通知期间主循环继续采样；队列满时丢弃新事件并记录错误。收到 SIGINT/SIGTERM 后不会生成通信故障告警，退出时先等待 worker 结束，再关闭串口并将 `data` 原子写为 `NONE\n`。实际邮件发送暂不纳入自动化测试。
 
 ### 邮件脚本
 
 worker 调用 `/usr/local/libexec/im1281b/send_mail.sh`，参数只有事件编号和 `alarm_data` 快照路径；使用 `--no-notify` 可完全禁用邮件发送。
 
-`send_mail.sh` 从 `/etc/im1281b/send_mail.env` 读取邮箱和工具配置，示例见 `send_mail.env.example`。脚本一次性读取快照，路径均正确引用；快照缺失会返回错误。事件 7 表示温度恢复，事件 8 表示功率恢复，旧事件 6 仅作兼容保留。脚本使用 GNU `timeout` 限制单次 `msmtp` 调用，默认 8 秒、强制终止等待 2 秒，不进行重试。
+`send_mail.sh` 从 `/etc/im1281b/send_mail.env` 读取邮箱和工具配置，示例见 `send_mail.env.example`。脚本一次性读取快照，路径均正确引用；快照缺失会返回错误。事件 7 表示温度恢复，事件 8 表示功率恢复，事件 10 表示 IM1281B 通信故障，事件 13 表示通信恢复，旧事件 6 仅作兼容保留。脚本使用 GNU `timeout` 限制单次 `msmtp` 调用，默认 8 秒、强制终止等待 2 秒，不进行重试。
 
 本阶段只运行 `bash -n` 和 ShellCheck，不发送或测试真实邮件。
 

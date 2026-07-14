@@ -33,6 +33,8 @@ static void test_defaults(void)
     EXPECT(config.baud_rate == 4800);
     EXPECT(config.timeout_ms == 1000);
     EXPECT(config.clear_energy_timeout_ms == 3000);
+    EXPECT(config.reconnect_initial_ms == 500);
+    EXPECT(config.reconnect_max_ms == 30000);
     EXPECT(config.voltage_power_off == 120.0);
     EXPECT(config.voltage_low == 190.0);
     EXPECT(config.voltage_high == 260.0);
@@ -73,6 +75,8 @@ static void test_overrides(void)
         "--baud-rate", "9600",
         "--timeout-ms", "2500",
         "--clear-timeout-ms", "5000",
+        "--reconnect-initial-ms", "100",
+        "--reconnect-max-ms", "1000",
         "--voltage-power-off", "100",
         "--voltage-low", "180",
         "--voltage-high", "250",
@@ -93,6 +97,8 @@ static void test_overrides(void)
     EXPECT(config.baud_rate == 9600);
     EXPECT(config.timeout_ms == 2500);
     EXPECT(config.clear_energy_timeout_ms == 5000);
+    EXPECT(config.reconnect_initial_ms == 100);
+    EXPECT(config.reconnect_max_ms == 1000);
     EXPECT(config.voltage_power_off == 100.0);
     EXPECT(config.voltage_low == 180.0);
     EXPECT(config.voltage_high == 250.0);
@@ -117,6 +123,10 @@ static void test_invalid_values(void)
     char *bad_confirmation[] = {
         "im1281b_home", "--confirmation-samples", "0", "/dev/example"
     };
+    char *bad_reconnect_order[] = {
+        "im1281b_home", "--reconnect-initial-ms", "1500",
+        "--reconnect-max-ms", "1000", "/dev/example"
+    };
     char *two_ports[] = {"im1281b_home", "/dev/one", "/dev/two"};
     AppConfig config;
 
@@ -125,6 +135,7 @@ static void test_invalid_values(void)
     EXPECT(parse(4, bad_order, &config) == CONFIG_PARSE_ERROR);
     EXPECT(parse(4, bad_hysteresis, &config) == CONFIG_PARSE_ERROR);
     EXPECT(parse(4, bad_confirmation, &config) == CONFIG_PARSE_ERROR);
+    EXPECT(parse(6, bad_reconnect_order, &config) == CONFIG_PARSE_ERROR);
     EXPECT(parse(3, two_ports, &config) == CONFIG_PARSE_ERROR);
 }
 

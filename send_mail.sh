@@ -21,7 +21,7 @@ mail_timeout_seconds=${IM1281B_MAIL_TIMEOUT_SECONDS:-8}
 needs_home_data=false
 
 case "$event_code" in
-    0|1|2|3|4|5|6|7|8|10) needs_home_data=true ;;
+    0|1|2|3|4|5|6|7|8|10|13) needs_home_data=true ;;
     11|12|20|21|22|23|30|31) ;;
     *)
         printf 'send_mail: unknown event code: %s\n' "${event_code:-<empty>}" >&2
@@ -157,6 +157,10 @@ case "$event_code" in
         ;;
     12)
         send_mail "AHT30: 与模块通信失败，请检查设备状态!"
+        ;;
+    13)
+        send_mail "IM1281B: 与模块通信已恢复" \
+            "电压=$U\n电流=$I\n功率=$P\n温度=$T\n"
         ;;
     20)
         read_battery_data

@@ -43,7 +43,7 @@ static int report_file_error(const char *path, FileOutputResult result)
     if (result.status == FILE_OUTPUT_OK) {
         return 0;
     }
-    log_error("发布文件 %s 失败: %s: %s", path,
+    log_error("category=output path=%s error=%s system=%s", path,
               file_output_status_string(result.status),
               strerror(result.system_error));
     return -1;

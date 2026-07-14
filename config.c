@@ -36,6 +36,8 @@ void config_init_defaults(AppConfig *config)
         .baud_rate = 4800,
         .timeout_ms = 1000,
         .clear_energy_timeout_ms = 3000,
+        .reconnect_initial_ms = 500,
+        .reconnect_max_ms = 30000,
         .voltage_power_off = 120.0,
         .voltage_low = 190.0,
         .voltage_high = 260.0,
@@ -126,6 +128,11 @@ static int validate_config(const AppConfig *config,
                   "voltage thresholds must satisfy power-off < low < high");
         return -1;
     }
+    if (config->reconnect_initial_ms > config->reconnect_max_ms) {
+        set_error(error, error_size,
+                  "reconnect initial delay must not exceed maximum delay");
+        return -1;
+    }
     if (config->voltage_hysteresis >=
             config->voltage_high - config->voltage_low ||
         config->power_hysteresis >= config->power_high ||
@@ -193,6 +200,8 @@ ConfigParseResult config_parse(int argc, char **argv, AppConfig *config,
         INT_OPTION("--baud-rate", baud_rate, 1, 4000000)
         INT_OPTION("--timeout-ms", timeout_ms, 1, 600000)
         INT_OPTION("--clear-timeout-ms", clear_energy_timeout_ms, 1, 600000)
+        INT_OPTION("--reconnect-initial-ms", reconnect_initial_ms, 100, 600000)
+        INT_OPTION("--reconnect-max-ms", reconnect_max_ms, 1000, 600000)
         INT_OPTION("--confirmation-samples", confirmation_samples, 1, 1000)
 
 #undef INT_OPTION
@@ -301,6 +310,8 @@ void config_print_usage(const char *program_name)
     printf("  --baud-rate N              serial baud rate\n");
     printf("  --timeout-ms N             serial I/O timeout\n");
     printf("  --clear-timeout-ms N       clear-energy response timeout\n");
+    printf("  --reconnect-initial-ms N   initial serial retry delay\n");
+    printf("  --reconnect-max-ms N       maximum serial retry delay\n");
     printf("  --voltage-power-off N      power-off voltage threshold\n");
     printf("  --voltage-low N            low voltage threshold\n");
     printf("  --voltage-high N           high voltage threshold\n");

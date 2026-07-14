@@ -5,8 +5,12 @@
 #include <stdbool.h>
 
 #define IM1281B_HOME_VERSION "0.1.0"
+#ifndef IM1281B_DATA_PATH
 #define IM1281B_DATA_PATH "/run/im1281b/data"
+#endif
+#ifndef IM1281B_ALARM_DATA_PATH
 #define IM1281B_ALARM_DATA_PATH "/run/im1281b/alarm_data"
+#endif
 #define IM1281B_LOG_PATH "/var/log/o-sensors/im1281b.log"
 #define IM1281B_WEB_PATH "/usr/share/test-web/index.html"
 #define IM1281B_NOTIFICATION_PROGRAM "/usr/local/libexec/im1281b/send_mail.sh"
@@ -18,6 +22,8 @@ typedef struct {
     int baud_rate;
     int timeout_ms;
     int clear_energy_timeout_ms;
+    int reconnect_initial_ms;
+    int reconnect_max_ms;
     double voltage_power_off;
     double voltage_low;
     double voltage_high;

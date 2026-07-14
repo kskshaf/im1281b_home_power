@@ -52,7 +52,7 @@ if "$program" --clear-energy \
     >"$tmpdir/clear.out" 2>"$tmpdir/clear.err"; then
     fail "clear mode with missing serial port unexpectedly succeeded"
 fi
-grep -q '获取串口' "$tmpdir/clear.err" || \
+grep -q 'category=serial open' "$tmpdir/clear.err" || \
     fail "clear mode checked the web file before the serial port"
 
 echo "CLI tests passed"

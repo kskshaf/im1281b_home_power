@@ -5,10 +5,20 @@
 #include "notifier.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <sys/wait.h>
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
 
 static AppConfig app_config;
 static pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+typedef struct {
+    struct sp_port *port;
+    char last_error[256];
+} SerialIoContext;
 
 static void log_lock_callback(bool lock, void *context)
 {
@@ -21,20 +31,52 @@ static void log_lock_callback(bool lock, void *context)
     }
 }
 
-static int serial_result(int result, const char *operation)
+static void describe_serial_error(int result, char *buffer, size_t size)
+{
+    char *message = NULL;
+    const char *description;
+
+    if (result == SP_ERR_FAIL) {
+        message = sp_last_error_message();
+    }
+    if (message != NULL) {
+        description = message;
+    } else {
+        switch (result) {
+        case SP_ERR_ARG:
+            description = "invalid argument";
+            break;
+        case SP_ERR_SUPP:
+            description = "operation not supported";
+            break;
+        case SP_ERR_MEM:
+            description = "out of memory";
+            break;
+        default:
+            description = "unknown serial error";
+            break;
+        }
+    }
+    (void)snprintf(buffer, size, "%s", description);
+    if (message != NULL) {
+        sp_free_error_message(message);
+    }
+}
+
+static int remember_serial_result(SerialIoContext *serial, int result)
 {
     if (result < 0) {
-        log_error("%s 失败", operation);
-        (void)check((enum sp_return)result);
+        describe_serial_error(result, serial->last_error,
+                              sizeof(serial->last_error));
     }
     return result;
 }
 
 static int serial_flush_callback(void *context)
 {
-    struct sp_port *port = context;
-    int result = serial_result(sp_flush(port, SP_BUF_BOTH),
-                               "清空串口缓冲区");
+    SerialIoContext *serial = context;
+    int result = remember_serial_result(
+        serial, sp_flush(serial->port, SP_BUF_BOTH));
 
     return result < 0 ? -1 : 0;
 }
@@ -42,25 +84,25 @@ static int serial_flush_callback(void *context)
 static int serial_write_callback(void *context, const uint8_t *data,
                                  size_t length, unsigned int timeout_ms)
 {
-    struct sp_port *port = context;
+    SerialIoContext *serial = context;
 
-    return serial_result(sp_blocking_write(port, data, length, timeout_ms),
-                         "写入串口");
+    return remember_serial_result(
+        serial, sp_blocking_write(serial->port, data, length, timeout_ms));
 }
 
 static int serial_read_callback(void *context, uint8_t *data,
                                 size_t capacity, unsigned int timeout_ms)
 {
-    struct sp_port *port = context;
+    SerialIoContext *serial = context;
 
-    return serial_result(sp_blocking_read_next(port, data, capacity, timeout_ms),
-                         "读取串口");
+    return remember_serial_result(
+        serial, sp_blocking_read_next(serial->port, data, capacity, timeout_ms));
 }
 
-static Im1281bIo serial_io(struct sp_port *port)
+static Im1281bIo serial_io(SerialIoContext *serial)
 {
     Im1281bIo io = {
-        .context = port,
+        .context = serial,
         .flush = serial_flush_callback,
         .write = serial_write_callback,
         .read = serial_read_callback,
@@ -68,14 +110,14 @@ static Im1281bIo serial_io(struct sp_port *port)
     return io;
 }
 
-static int clear_energy_data(struct sp_port *port, const AppConfig *config)
+static int clear_energy_data(SerialIoContext *serial, const AppConfig *config)
 {
     uint8_t response[IM1281B_CLEAR_RESPONSE_SIZE] = {0};
     const uint8_t *command;
     size_t command_length;
     size_t response_length = 0U;
     uint8_t exception_code = 0U;
-    Im1281bIo io = serial_io(port);
+    Im1281bIo io = serial_io(serial);
     Im1281bExchangeStatus exchange_status;
     Im1281bProtocolStatus protocol_status;
 
@@ -86,8 +128,16 @@ static int clear_energy_data(struct sp_port *port, const AppConfig *config)
         (unsigned int)config->clear_energy_timeout_ms, 1U,
         response, sizeof(response), &response_length);
     if (exchange_status != IM1281B_EXCHANGE_OK) {
-        log_error("电能清零通信失败: %s",
-                  im1281b_exchange_status_string(exchange_status));
+        const char *category = exchange_status == IM1281B_EXCHANGE_TIMEOUT
+            ? "read/write timeout" : "serial I/O";
+        const char *system_error = exchange_status == IM1281B_EXCHANGE_TIMEOUT
+            ? "response timed out" : serial->last_error;
+
+        log_error("port=%s category=%s retry=1 error=%s system=%s",
+                  config->port_name,
+                  category,
+                  im1281b_exchange_status_string(exchange_status),
+                  system_error[0] != '\0' ? system_error : "unknown");
         return -1;
     }
 
@@ -109,20 +159,112 @@ static int clear_energy_data(struct sp_port *port, const AppConfig *config)
 }
 
 
-static int configure_port(struct sp_port *port, const AppConfig *config)
+static int configure_port(SerialIoContext *serial, const AppConfig *config)
 {
-    if (serial_result(sp_set_baudrate(port, config->baud_rate), "设置波特率") < 0 ||
-        serial_result(sp_set_bits(port, 8), "设置数据位") < 0 ||
-        serial_result(sp_set_parity(port, SP_PARITY_NONE), "设置校验位") < 0 ||
-        serial_result(sp_set_stopbits(port, 1), "设置停止位") < 0 ||
-        serial_result(sp_set_rts(port, SP_RTS_OFF), "设置 RTS") < 0 ||
-        serial_result(sp_set_cts(port, SP_CTS_IGNORE), "设置 CTS") < 0 ||
-        serial_result(sp_set_dtr(port, SP_DTR_OFF), "设置 DTR") < 0 ||
-        serial_result(sp_set_dsr(port, SP_DSR_IGNORE), "设置 DSR") < 0 ||
-        serial_result(sp_set_flowcontrol(port, SP_FLOWCONTROL_NONE), "设置流控") < 0) {
+    struct sp_port *port = serial->port;
+
+#define SET_PORT_OPTION(operation, description) do { \
+        if (remember_serial_result(serial, (operation)) < 0) { \
+            char system_error[sizeof(serial->last_error)]; \
+            (void)snprintf(system_error, sizeof(system_error), "%s", \
+                           serial->last_error); \
+            (void)snprintf(serial->last_error, sizeof(serial->last_error), \
+                           "%s: %.200s", (description), system_error); \
+            return -1; \
+        } \
+    } while (0)
+
+    SET_PORT_OPTION(sp_set_baudrate(port, config->baud_rate), "baud rate");
+    SET_PORT_OPTION(sp_set_bits(port, 8), "data bits");
+    SET_PORT_OPTION(sp_set_parity(port, SP_PARITY_NONE), "parity");
+    SET_PORT_OPTION(sp_set_stopbits(port, 1), "stop bits");
+    SET_PORT_OPTION(sp_set_flowcontrol(port, SP_FLOWCONTROL_NONE), "flow control");
+
+#undef SET_PORT_OPTION
+    return 0;
+}
+
+static void close_serial_port(SerialIoContext *serial)
+{
+    int result;
+
+    if (serial->port == NULL) {
+        return;
+    }
+    result = sp_close(serial->port);
+    if (result < 0) {
+        char error[256];
+
+        describe_serial_error(result, error, sizeof(error));
+        log_warn("port=%s category=serial open retry=0 error=close failed system=%s",
+                 app_config.port_name, error);
+    }
+    sp_free_port(serial->port);
+    serial->port = NULL;
+}
+
+static int open_serial_port(SerialIoContext *serial, const AppConfig *config)
+{
+    char resolved_port[PATH_MAX];
+    int result;
+
+    close_serial_port(serial);
+    serial->last_error[0] = '\0';
+    if (realpath(config->port_name, resolved_port) == NULL) {
+        (void)snprintf(serial->last_error, sizeof(serial->last_error), "%s",
+                       strerror(errno));
+        return -1;
+    }
+    result = sp_get_port_by_name(resolved_port, &serial->port);
+    if (remember_serial_result(serial, result) < 0) {
+        char system_error[sizeof(serial->last_error)];
+
+        (void)snprintf(system_error, sizeof(system_error), "%s",
+                       serial->last_error);
+        (void)snprintf(serial->last_error, sizeof(serial->last_error),
+                       "lookup: %.220s", system_error);
+        serial->port = NULL;
+        return -1;
+    }
+    result = sp_open(serial->port, SP_MODE_READ_WRITE);
+    if (remember_serial_result(serial, result) < 0) {
+        char system_error[sizeof(serial->last_error)];
+
+        (void)snprintf(system_error, sizeof(system_error), "%s",
+                       serial->last_error);
+        (void)snprintf(serial->last_error, sizeof(serial->last_error),
+                       "open: %.222s", system_error);
+        sp_free_port(serial->port);
+        serial->port = NULL;
+        return -1;
+    }
+    if (configure_port(serial, config) != 0) {
+        close_serial_port(serial);
         return -1;
     }
     return 0;
+}
+
+static void wait_for_retry(int delay_ms)
+{
+    struct timespec remaining = {
+        .tv_sec = delay_ms / 1000,
+        .tv_nsec = (long)(delay_ms % 1000) * 1000000L,
+    };
+
+    while (keep_running && nanosleep(&remaining, &remaining) != 0 &&
+           errno == EINTR) {
+    }
+}
+
+static int next_retry_delay(int current, int maximum)
+{
+    return current > maximum / 2 ? maximum : current * 2;
+}
+
+static bool should_log_failure(size_t failures)
+{
+    return failures == 1U || (failures & (failures - 1U)) == 0U;
 }
 
 static void write_final_data_state(void)
@@ -158,7 +300,7 @@ static int notification_event_code(const MonitorEvent *event)
     case MONITOR_EVENT_POWER:
         return event->entering_alarm ? 5 : 8;
     case MONITOR_EVENT_COMMUNICATION:
-        return event->entering_alarm ? 10 : -1;
+        return event->entering_alarm ? 10 : 13;
     default:
         return -1;
     }
@@ -166,6 +308,13 @@ static int notification_event_code(const MonitorEvent *event)
 
 static void log_monitor_event(const MonitorEvent *event)
 {
+    if (event->type == MONITOR_EVENT_COMMUNICATION) {
+        log_info("port=%s category=communication state=%s",
+                 app_config.port_name,
+                 event->entering_alarm ? "communication fault"
+                                       : "communication recovered");
+        return;
+    }
     if (event->has_measurement) {
         log_info("状态变化 type=%d state=%d->%d U=%.1f P=%.1f T=%.1f",
                  event->type, event->previous_state, event->new_state,
@@ -198,7 +347,8 @@ static int run_notification_script(int event_code)
 
     child = fork();
     if (child < 0) {
-        log_error("启动通知脚本失败: %s", strerror(errno));
+        log_error("category=notification error=start failed system=%s",
+                  strerror(errno));
         return -1;
     }
     if (child == 0) {
@@ -229,12 +379,14 @@ static int run_notification_script(int event_code)
             continue;
         }
         if (result < 0) {
-            log_error("等待通知脚本失败: %s", strerror(errno));
+            log_error("category=notification error=wait failed system=%s",
+                      strerror(errno));
             return -1;
         }
     }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-        log_error("通知脚本执行失败: event=%d", event_code);
+        log_error("category=notification error=program failed event=%d system=exit status",
+                  event_code);
         return -1;
     }
     return 0;
@@ -258,7 +410,7 @@ static int handle_notification_event(const MonitorEvent *event, void *context)
                                               FILE_DATA_ERROR);
     }
     if (file_result.status != FILE_OUTPUT_OK) {
-        log_error("告警快照 %s 处理失败: %s: %s",
+        log_error("category=output path=%s error=%s system=%s",
                   IM1281B_ALARM_DATA_PATH,
                   file_output_status_string(file_result.status),
                   strerror(file_result.system_error));
@@ -271,7 +423,7 @@ static int handle_notification_event(const MonitorEvent *event, void *context)
     if (!event->entering_alarm) {
         file_result = file_output_clear(IM1281B_ALARM_DATA_PATH);
         if (file_result.status != FILE_OUTPUT_OK) {
-            log_error("清空告警快照 %s 失败: %s: %s",
+            log_error("category=output path=%s error=%s system=%s",
                       IM1281B_ALARM_DATA_PATH,
                       file_output_status_string(file_result.status),
                       strerror(file_result.system_error));
@@ -309,7 +461,7 @@ int main(int argc, char **argv)
     ConfigParseResult parse_result;
     char config_error[512];
     FILE *fp_log = NULL;
-    struct sp_port *port = NULL;
+    SerialIoContext serial = {0};
     uint8_t response[IM1281B_MEASUREMENT_RESPONSE_SIZE];
     const uint8_t *query_command = NULL;
     size_t query_command_length = 0U;
@@ -324,8 +476,10 @@ int main(int argc, char **argv)
     MonitorEvents monitor_events;
     Notifier notifier = {0};
     bool notifier_initialized = false;
-    bool port_open = false;
     bool write_final_state = false;
+    size_t communication_failures = 0U;
+    size_t retry_count = 0U;
+    int reconnect_delay_ms;
     int exit_code = EXIT_FAILURE;
 
     parse_result = config_parse(argc, argv, &app_config,
@@ -339,14 +493,14 @@ int main(int argc, char **argv)
         return EXIT_SUCCESS;
     }
     if (parse_result != CONFIG_PARSE_OK) {
-        fprintf(stderr, "error: %s\n", config_error);
+        fprintf(stderr, "error: category=config: %s\n", config_error);
         fprintf(stderr, "Try '%s --help' for usage.\n", argv[0]);
         return 2;
     }
 
     if (!app_config.clear_energy &&
         config_validate_output_paths(config_error, sizeof(config_error)) != 0) {
-        fprintf(stderr, "error: %s\n", config_error);
+        fprintf(stderr, "error: category=config: %s\n", config_error);
         return EXIT_FAILURE;
     }
 
@@ -386,25 +540,14 @@ int main(int argc, char **argv)
         }
     }
 
-    log_info("检查串口是否可用: %s", app_config.port_name);
-    if (serial_result(sp_get_port_by_name(app_config.port_name, &port),
-                      "获取串口") < 0) {
-        goto cleanup;
-    }
-
-    log_info("打开串口");
-    if (serial_result(sp_open(port, SP_MODE_READ_WRITE), "打开串口") < 0) {
-        goto cleanup;
-    }
-    port_open = true;
-
-    log_info("串口参数: %d 8N1, no flow control", app_config.baud_rate);
-    if (configure_port(port, &app_config) != 0) {
-        goto cleanup;
-    }
-
     if (app_config.clear_energy) {
-        if (clear_energy_data(port, &app_config) != 0) {
+        if (open_serial_port(&serial, &app_config) != 0) {
+            log_error("port=%s category=serial open retry=1 error=open failed system=%s",
+                      app_config.port_name,
+                      serial.last_error[0] != '\0' ? serial.last_error : "unknown");
+            goto cleanup;
+        }
+        if (clear_energy_data(&serial, &app_config) != 0) {
             error_to_data_file();
             log_error("电能数据清零失败, 退出进程");
             goto cleanup;
@@ -417,7 +560,6 @@ int main(int argc, char **argv)
 
     write_pw_status_to_html(app_config.web_path, 0);
     query_command = im1281b_query_command(&query_command_length);
-    io = serial_io(port);
     monitor_config = (MonitorConfig) {
         .voltage_power_off = app_config.voltage_power_off,
         .voltage_low = app_config.voltage_low,
@@ -439,8 +581,32 @@ int main(int argc, char **argv)
         log_error("启动通知 worker 失败");
         goto cleanup;
     }
+    reconnect_delay_ms = app_config.reconnect_initial_ms;
     while (keep_running)
     {
+        if (serial.port == NULL) {
+            retry_count++;
+            if (open_serial_port(&serial, &app_config) != 0) {
+                communication_failures++;
+                monitor_process_sample(&monitor_state, NULL, false,
+                                       &monitor_events);
+                enqueue_monitor_events(&notifier, &monitor_events);
+                log_error("port=%s category=serial open retry=%zu error=open failed system=%s next_retry_ms=%d",
+                          app_config.port_name, retry_count,
+                          serial.last_error[0] != '\0' ? serial.last_error : "unknown",
+                          reconnect_delay_ms);
+                (void)error_to_data_file();
+                wait_for_retry(reconnect_delay_ms);
+                reconnect_delay_ms = next_retry_delay(
+                    reconnect_delay_ms, app_config.reconnect_max_ms);
+                continue;
+            }
+            log_info("port=%s category=serial open retry=%zu system=ok",
+                     app_config.port_name, retry_count);
+            io = serial_io(&serial);
+        }
+
+        serial.last_error[0] = '\0';
         exchange_status = im1281b_exchange(
             &io, query_command, query_command_length, IM1281B_READ_FUNCTION,
             (unsigned int)app_config.timeout_ms, 6U,
@@ -449,26 +615,29 @@ int main(int argc, char **argv)
             break;
         }
         if (exchange_status != IM1281B_EXCHANGE_OK) {
+            const char *category = exchange_status == IM1281B_EXCHANGE_TIMEOUT
+                ? "read/write timeout" : "serial I/O";
+            const char *system_error = exchange_status == IM1281B_EXCHANGE_TIMEOUT
+                ? "response timed out" : serial.last_error;
+
             if (!keep_running) {
                 break;
             }
             monitor_process_sample(&monitor_state, NULL, false, &monitor_events);
-            if (monitor_events.count == 0U) {
-                MonitorEvent *event = &monitor_events.items[0];
-
-                memset(event, 0, sizeof(*event));
-                event->type = MONITOR_EVENT_COMMUNICATION;
-                event->previous_state = MONITOR_COMMUNICATION_OK;
-                event->new_state = MONITOR_COMMUNICATION_FAULT;
-                event->entering_alarm = true;
-                monitor_events.count = 1U;
-            }
             enqueue_monitor_events(&notifier, &monitor_events);
-            log_error("读取测量响应失败: %s",
-                      im1281b_exchange_status_string(exchange_status));
-            error_to_data_file();
-            log_error("退出进程");
-            goto cleanup;
+            communication_failures++;
+            retry_count++;
+            log_error("port=%s category=%s retry=%zu error=%s system=%s next_retry_ms=%d consecutive_errors=%zu",
+                      app_config.port_name, category, retry_count,
+                      im1281b_exchange_status_string(exchange_status),
+                      system_error[0] != '\0' ? system_error : "unknown",
+                      reconnect_delay_ms, communication_failures);
+            (void)error_to_data_file();
+            close_serial_port(&serial);
+            wait_for_retry(reconnect_delay_ms);
+            reconnect_delay_ms = next_retry_delay(
+                reconnect_delay_ms, app_config.reconnect_max_ms);
+            continue;
         }
 
         protocol_status = im1281b_parse_measurement_response(
@@ -479,18 +648,28 @@ int main(int argc, char **argv)
             }
             monitor_process_sample(&monitor_state, NULL, false, &monitor_events);
             enqueue_monitor_events(&notifier, &monitor_events);
-            if (protocol_status == IM1281B_PROTOCOL_EXCEPTION) {
-                log_warn("收到 Modbus 异常响应: 0x%02x", exception_code);
-            } else {
-                log_warn("测量响应无效: %s",
-                         im1281b_protocol_status_string(protocol_status));
+            communication_failures++;
+            if (should_log_failure(communication_failures)) {
+                if (protocol_status == IM1281B_PROTOCOL_EXCEPTION) {
+                    log_warn("port=%s category=protocol retry=%zu error=Modbus exception 0x%02x system=none consecutive_errors=%zu",
+                             app_config.port_name, communication_failures,
+                             exception_code, communication_failures);
+                } else {
+                    log_warn("port=%s category=protocol retry=%zu error=%s system=none consecutive_errors=%zu",
+                             app_config.port_name, communication_failures,
+                             im1281b_protocol_status_string(protocol_status),
+                             communication_failures);
+                }
             }
-            error_to_data_file();
+            (void)error_to_data_file();
         } else {
-            publish_module_data(&measurement);
+            (void)publish_module_data(&measurement);
             monitor_process_sample(&monitor_state, &measurement, true,
                                    &monitor_events);
             enqueue_monitor_events(&notifier, &monitor_events);
+            communication_failures = 0U;
+            retry_count = 0U;
+            reconnect_delay_ms = app_config.reconnect_initial_ms;
         }
         usleep(500*1000);
     }
@@ -507,14 +686,7 @@ cleanup:
         notifier_destroy(&notifier);
     }
     keep_running = 0;
-    if (port_open) {
-        if (serial_result(sp_close(port), "关闭串口") < 0) {
-            exit_code = EXIT_FAILURE;
-        }
-    }
-    if (port != NULL) {
-        sp_free_port(port);
-    }
+    close_serial_port(&serial);
 
     if (write_final_state) {
         write_final_data_state();

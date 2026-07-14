@@ -12,6 +12,8 @@ STATIC_OBJECTS := $(SOURCES:%.c=$(BUILD_DIR)/static/%.o)
 RELEASE_BINARY := $(BUILD_DIR)/$(PROGRAM)
 DEBUG_BINARY := $(BUILD_DIR)/$(PROGRAM)-debug
 STATIC_BINARY := $(BUILD_DIR)/$(PROGRAM)-static
+RECOVERY_TEST_BINARY := $(BUILD_DIR)/tests/im1281b_home-recovery
+RECOVERY_TEST_DIR := /tmp/im1281b-recovery-test
 
 WARNINGS := -Wall -Wextra -Wpedantic
 COMMON_CFLAGS := -std=gnu11 $(WARNINGS) -pthread
@@ -107,7 +109,14 @@ $(BUILD_DIR)/tests/test_exit: tests/test_exit.c exit.c log.c
 	@mkdir -p $(@D)
 	$(CC) -I. $(SERIALPORT_CFLAGS) -std=gnu11 $(WARNINGS) $(DEBUG_CFLAGS) $^ -o $@
 
-test: $(TEST_BINARIES) $(RELEASE_BINARY)
+$(RECOVERY_TEST_BINARY): $(SOURCES) tests/fake_serialport.c | check-deps
+	@mkdir -p $(@D)
+	$(CC) -I. $(SERIALPORT_CFLAGS) $(COMMON_CFLAGS) $(DEBUG_CFLAGS) \
+		-DIM1281B_DATA_PATH=\"$(RECOVERY_TEST_DIR)/data\" \
+		-DIM1281B_ALARM_DATA_PATH=\"$(RECOVERY_TEST_DIR)/alarm_data\" \
+		$^ -o $@ $(COMMON_LIBS)
+
+test: $(TEST_BINARIES) $(RELEASE_BINARY) $(RECOVERY_TEST_BINARY)
 ifeq ($(strip $(TEST_BINARIES)),)
 	@echo "No protocol/state-machine tests are present yet; test entry point is ready."
 else
@@ -117,6 +126,7 @@ else
 	done
 endif
 	@sh tests/test_cli.sh "$(RELEASE_BINARY)"
+	@python3 tests/test_recovery.py "$(RECOVERY_TEST_BINARY)" "$(RECOVERY_TEST_DIR)"
 
 clean:
 	rm -rf "$(BUILD_DIR)"
